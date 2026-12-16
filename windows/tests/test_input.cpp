@@ -597,12 +597,84 @@ void testLiveSendInput() {
     }
 }
 
+void testRelativeMouseButtonOnlyAndGamepadPackets() {
+    RecordedSink sink;
+    Input input(RECT{0, 0, 1920, 1080}, &RecordedSink::callback, &sink);
+    auto send = [&](std::vector<uint8_t> buf) { input.receiveBinary(buf.data(), buf.size()); };
+
+    // 0x07 relative move: negative dx, positive dy, MOVE flag only.
+    sink.clear();
+    send({0x07, 0x00, 0xF4, 0xFF, 0x22, 0x00}); // dx=-12, dy=34
+    CHECK(sink.events.size() == 1);
+    CHECK(sink.events[0].type == INPUT_MOUSE);
+    CHECK(sink.events[0].mi.dwFlags == MOUSEEVENTF_MOVE);
+    CHECK(sink.events[0].mi.dx == -12);
+    CHECK(sink.events[0].mi.dy == 34);
+    // Extreme values round-trip.
+    sink.clear();
+    send({0x07, 0x00, 0x00, 0x80, 0xFF, 0x7F}); // dx=-32768, dy=32767
+    CHECK(sink.events.size() == 1);
+    CHECK(sink.events[0].mi.dx == -32768);
+    CHECK(sink.events[0].mi.dy == 32767);
+    // Wrong lengths are ignored.
+    sink.clear();
+    send({0x07, 0x00, 0x01, 0x00, 0x01});
+    send({0x07, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00});
+    CHECK(sink.events.empty());
+
+    // 0x08 button only: down/up with dedup, and no MOVE events.
+    sink.clear();
+    send({0x08, 1, 0}); // left down
+    send({0x08, 1, 0}); // duplicate down: deduped
+    send({0x08, 1, 2}); // right down
+    send({0x08, 0, 0}); // left up
+    send({0x08, 0, 0}); // duplicate up: deduped
+    send({0x08, 0, 2}); // right up
+    CHECK(sink.events.size() == 4);
+    CHECK(sink.events[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN);
+    CHECK(sink.events[1].mi.dwFlags == MOUSEEVENTF_RIGHTDOWN);
+    CHECK(sink.events[2].mi.dwFlags == MOUSEEVENTF_LEFTUP);
+    CHECK(sink.events[3].mi.dwFlags == MOUSEEVENTF_RIGHTUP);
+    for (const auto& e : sink.events) {
+        CHECK(e.type == INPUT_MOUSE);
+        CHECK((e.mi.dwFlags & MOUSEEVENTF_MOVE) == 0);
+        CHECK((e.mi.dwFlags & MOUSEEVENTF_ABSOLUTE) == 0);
+    }
+    // Out-of-range button and wrong lengths are ignored.
+    sink.clear();
+    send({0x08, 1, 5});
+    send({0x08, 1, 255});
+    send({0x08, 1});
+    send({0x08, 1, 0, 0});
+    CHECK(sink.events.empty());
+
+    // 0x09 gamepad: with no ViGEmBus driver (CI), packets must be safely
+    // ignored: no crash, no mouse/keyboard events. Malformed packets too.
+    sink.clear();
+    // index 0, A button (bit 12), lt=10, rt=200, lx=-1000, ly=1000,
+    // rx=32767, ry=-32768, flags=1
+    send({0x09, 0, 0x00, 0x10, 10, 200, 0x18, 0xFC, 0xE8, 0x03,
+          0xFF, 0x7F, 0x00, 0x80, 1});
+    send({0x09, 0, 0x00, 0x10, 10, 200, 0x18, 0xFC, 0xE8, 0x03,
+          0xFF, 0x7F, 0x00, 0x80, 1}); // repeat: backoff path, still safe
+    send({0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}); // flags=0 release
+    send({0x09, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}); // index out of range
+    send({0x09, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+    send({0x09, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}); // unknown flags
+    send({0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});    // too short
+    send({0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0}); // too long
+    CHECK(sink.events.empty());
+    input.release(); // must also drop any virtual gamepad state safely
+    CHECK(sink.events.empty());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     testScanCodeMapping();
     testHeldKeysRepeatReleaseAndMalformed();
     testMouseButtonsAndXButtons();
+    testRelativeMouseButtonOnlyAndGamepadPackets();
     testLayoutTranslationMatrix();
     if (argc > 1 && std::strcmp(argv[1], "--live") == 0) {
         testLiveSendInput();

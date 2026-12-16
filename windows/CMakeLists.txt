@@ -81,6 +81,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINAR
 
 add_library(rtc STATIC
   host/rtc/Input.cpp
+  host/rtc/vigem/vigem_client.cpp
   host/rtc/RtcMedia.cpp
   host/rtc/Session.cpp
   host/rtc/Loopback.cpp
@@ -90,7 +91,7 @@ target_include_directories(rtc PRIVATE ../shared)
 set_target_properties(rtc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_compile_definitions(rtc PUBLIC _WIN32_WINNT=0x0A00)
 target_compile_options(rtc PUBLIC /utf-8)
-target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi
+target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi setupapi
   ole32 oleaut32 crypt32 bcrypt advapi32 shell32 user32 gdi32 shlwapi uuid mf mfplat mfuuid d3dcompiler dwmapi winmm)
 
 if(MSVC)
@@ -246,13 +247,13 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_direct_network PRIVATE host)
   add_test(NAME test_direct_network COMMAND test_direct_network)
 
-  add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp $<TARGET_OBJECTS:noeh_stubs>)
+  add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp host/rtc/vigem/vigem_client.cpp $<TARGET_OBJECTS:noeh_stubs>)
   target_include_directories(test_input PRIVATE host)
   target_compile_definitions(test_input PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   if(MSVC)
     target_link_options(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
   endif()
-  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32)
+  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 setupapi)
   add_test(NAME test_input COMMAND test_input)
 
   add_executable(test_virtual_display_mode tests/test_virtual_display_mode.cpp)

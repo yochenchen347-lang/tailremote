@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include "Json.h"
+#include "vigem/vigem_client.h"
 
 namespace tv {
 namespace {
@@ -88,6 +89,9 @@ constexpr DWORD upFlags[kMouseButtonCount] = {
 constexpr DWORD buttonData[kMouseButtonCount] = {0, 0, 0, XBUTTON1, XBUTTON2};
 uint16_t readLE16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);
+}
+int16_t readLE16Signed(const uint8_t* p) {
+    return static_cast<int16_t>(readLE16(p));
 }
 uint32_t readLE32(const uint8_t* p) {
     return static_cast<uint32_t>(p[0])
@@ -228,6 +232,28 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
         handleKey(code, tag == 0x05);
         break;
     }
+    case 0x07: { // relative move: type(u8=7), mods(u8), dx(i16), dy(i16)
+        if (len != 6) return;
+        const LONG dx = readLE16Signed(data + 2);
+        const LONG dy = readLE16Signed(data + 4);
+        mouse(MOUSEEVENTF_MOVE, dx, dy);
+        break;
+    }
+    case 0x08: { // button only: type(u8=8), down(u8), button(u8)
+        if (len != 3) return;
+        const uint8_t button = data[2];
+        if (button >= kMouseButtonCount) return;
+        mouseButton(button, data[1] != 0);
+        break;
+    }
+    case 0x09: { // gamepad: type(u8=9), index(u8), buttons(u16), lt(u8), rt(u8),
+                 // lx(i16), ly(i16), rx(i16), ry(i16), flags(u8)
+        if (len != 15) return;
+        handleGamepad(data[1], readLE16(data + 2), data[4], data[5],
+                      readLE16Signed(data + 6), readLE16Signed(data + 8),
+                      readLE16Signed(data + 10), readLE16Signed(data + 12), data[14]);
+        break;
+    }
     default:
         break;
     }
@@ -305,5 +331,97 @@ void Input::release() {
         if (buttons_ & (1u << btn)) mouse(upFlags[btn], 0, 0, buttonData[btn]);
     }
     buttons_ = 0;
+    releaseAllGamepadsLocked();
+}
+
+Input::~Input() {
+    // No lock here: destruction must not race receiveBinary/release by
+    // contract, and locking could deadlock if destroyed from a sink
+    // callback running under mutex_.
+    releaseAllGamepadsLocked();
+}
+
+void Input::releaseGamepadLocked(unsigned index) {
+    if (index >= 4 || !vigemTargets_[index]) return;
+    auto* target = static_cast<PVIGEM_TARGET>(vigemTargets_[index]);
+    vigemTargets_[index] = nullptr;
+    if (vigemClient_) {
+        vigem_target_remove(static_cast<PVIGEM_CLIENT>(vigemClient_), target);
+    }
+    vigem_target_free(target);
+}
+
+void Input::releaseAllGamepadsLocked() {
+    for (unsigned i = 0; i < 4; ++i) releaseGamepadLocked(i);
+    if (vigemClient_) {
+        auto* client = static_cast<PVIGEM_CLIENT>(vigemClient_);
+        vigemClient_ = nullptr;
+        vigem_disconnect(client);
+        vigem_free(client);
+    }
+}
+
+void Input::handleGamepad(uint8_t index, uint16_t buttons, uint8_t lt, uint8_t rt,
+                          int16_t lx, int16_t ly, int16_t rx, int16_t ry, uint8_t flags) {
+    if (index >= 4) return;
+    if (flags == 0) {
+        releaseGamepadLocked(index);
+        bool anyLeft = false;
+        for (void* t : vigemTargets_) anyLeft = anyLeft || t != nullptr;
+        if (!anyLeft && vigemClient_) {
+            auto* client = static_cast<PVIGEM_CLIENT>(vigemClient_);
+            vigemClient_ = nullptr;
+            vigem_disconnect(client);
+            vigem_free(client);
+        }
+        return;
+    }
+    if (flags != 1) return;
+
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Backoff: after a failed connect/add (typically ViGEmBus not
+    // installed), ignore gamepad packets for 5 seconds instead of
+    // retrying the device probe on every packet.
+    auto noteFailure = [&] { vigemRetryAfterMs_ = nowMs + 5000; };
+
+    if (!vigemTargets_[index]) {
+        if (nowMs < vigemRetryAfterMs_) return;
+        if (!vigemClient_) {
+            PVIGEM_CLIENT client = vigem_alloc();
+            if (!client) { noteFailure(); return; }
+            if (vigem_connect(client) != VIGEM_ERROR_NONE) {
+                vigem_free(client);
+                noteFailure();
+                return;
+            }
+            vigemClient_ = client;
+        }
+        PVIGEM_TARGET target = vigem_target_x360_alloc();
+        if (!target) { noteFailure(); return; }
+        if (vigem_target_add(static_cast<PVIGEM_CLIENT>(vigemClient_), target) != VIGEM_ERROR_NONE) {
+            vigem_target_free(target);
+            noteFailure();
+            return;
+        }
+        vigemTargets_[index] = target;
+        vigemRetryAfterMs_ = 0;
+    }
+
+    XUSB_REPORT report{};
+    report.wButtons = buttons;
+    report.bLeftTrigger = lt;
+    report.bRightTrigger = rt;
+    report.sThumbLX = lx;
+    report.sThumbLY = ly;
+    report.sThumbRX = rx;
+    report.sThumbRY = ry;
+    if (vigem_target_x360_update(static_cast<PVIGEM_CLIENT>(vigemClient_),
+                                 static_cast<PVIGEM_TARGET>(vigemTargets_[index]),
+                                 report) != VIGEM_ERROR_NONE) {
+        // Bus likely vanished; drop everything and back off before retry.
+        releaseAllGamepadsLocked();
+        noteFailure();
+    }
 }
 }

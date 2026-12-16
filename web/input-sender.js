@@ -4,8 +4,14 @@ const BIN_MOUSE_UP = 0x03;
 const BIN_WHEEL = 0x04;
 const BIN_KEY_DOWN = 0x05;
 const BIN_KEY_UP = 0x06;
+const BIN_MOUSE_REL = 0x07;
+const BIN_MOUSE_BTN_REL = 0x08;
+const BIN_GAMEPAD_STATE = 0x09;
 const textEncoder = new TextEncoder();
 const toU16 = (n) => Math.round(Math.max(0, Math.min(1, n)) * 65535);
+const clampI16 = (n) => Math.max(-32768, Math.min(32767, Math.round(Number(n) || 0)));
+const clampU8 = (n) => Math.max(0, Math.min(255, Math.round(Number(n) || 0)));
+const clampU16 = (n) => Math.max(0, Math.min(65535, Math.round(Number(n) || 0)));
 
 let activeSender = null;
 let onReliableChannelClose = null;
@@ -54,6 +60,12 @@ export function inputSender(channel, mouseChannel) {
   const buttonView = new DataView(buttonBuf);
   const wheelBuf = new ArrayBuffer(15);
   const wheelView = new DataView(wheelBuf);
+  const relBuf = new ArrayBuffer(6);
+  const relView = new DataView(relBuf);
+  const btnRelBuf = new ArrayBuffer(3);
+  const btnRelView = new DataView(btnRelBuf);
+  const gamepadBuf = new ArrayBuffer(15);
+  const gamepadView = new DataView(gamepadBuf);
   const keyBuf = new ArrayBuffer(260);
   const keyBytes = new Uint8Array(keyBuf);
   const moveChannel = (event) => (!event.buttons && mouseChannel?.readyState === 'open' ? mouseChannel : channel);
@@ -214,6 +226,32 @@ export function inputSender(channel, mouseChannel) {
     keyBytes[2] = event.repeat ? 1 : 0;
     keyBytes[3] = written;
     channel.send(keyBytes.subarray(0, 4 + written));
+  }
+  function sendMouseRel(target, event) {
+    relView.setUint8(0, BIN_MOUSE_REL);
+    relView.setUint8(1, (event.modifiers || 0) & 0xff);
+    relView.setInt16(2, clampI16(event.dx), true);
+    relView.setInt16(4, clampI16(event.dy), true);
+    target.send(relBuf);
+  }
+  function sendMouseBtnRel(event) {
+    btnRelView.setUint8(0, BIN_MOUSE_BTN_REL);
+    btnRelView.setUint8(1, event.action === 'down' ? 1 : 0);
+    btnRelView.setUint8(2, clampU8(event.button));
+    channel.send(btnRelBuf);
+  }
+  function sendGamepad(target, event) {
+    gamepadView.setUint8(0, BIN_GAMEPAD_STATE);
+    gamepadView.setUint8(1, Math.max(0, Math.min(3, Math.round(Number(event.index) || 0))));
+    gamepadView.setUint16(2, clampU16(event.buttons), true);
+    gamepadView.setUint8(4, clampU8(event.lt));
+    gamepadView.setUint8(5, clampU8(event.rt));
+    gamepadView.setInt16(6, clampI16(event.lx), true);
+    gamepadView.setInt16(8, clampI16(event.ly), true);
+    gamepadView.setInt16(10, clampI16(event.rx), true);
+    gamepadView.setInt16(12, clampI16(event.ry), true);
+    gamepadView.setUint8(14, clampU8(event.flags));
+    target.send(gamepadBuf);
   }
   channel.bufferedAmountLowThreshold = 0;
   if (mouseChannel) mouseChannel.bufferedAmountLowThreshold = 0;
@@ -391,8 +429,29 @@ export function inputSender(channel, mouseChannel) {
       flushMove();
       return true;
     }
+    if (event.type === 'mouseRel') {
+      const target = mouseChannel?.readyState === 'open' ? mouseChannel : channel;
+      if (target.readyState !== 'open') return false;
+      sendMouseRel(target, event);
+      return true;
+    }
+    if (event.type === 'gamepad' && event.flags) {
+      const target = mouseChannel?.readyState === 'open' ? mouseChannel : channel;
+      if (target.readyState !== 'open') return false;
+      sendGamepad(target, event);
+      return true;
+    }
     if (channel.readyState !== 'open') return false;
-    if (event.type === 'wheel') {
+    if (event.type === 'mouseBtnRel' && (event.action === 'down' || event.action === 'up')) {
+      // Drop any stale absolute move so it cannot yank the cursor after a relative click.
+      cancelSettle();
+      clearMovePending();
+      flushWheel(true);
+      sendMouseBtnRel(event);
+    } else if (event.type === 'gamepad') {
+      // flags === 0: disconnect/release must arrive, so it rides the reliable channel.
+      sendGamepad(channel, event);
+    } else if (event.type === 'wheel') {
       flushMoveReliable();
       if (
         pendingWheel &&

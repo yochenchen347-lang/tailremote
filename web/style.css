@@ -2047,3 +2047,125 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden])) #transferStack {
 }
 .fmbMode { min-height: 36px; font-size: 12px; }
 .fmbOpacity { width: 100%; height: 28px; margin: 0; accent-color: #60a5fa; touch-action: pan-x; }
+
+/* Relative / FPS mode */
+.relTouchLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: transparent;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.relTouchLayer[hidden] { display: none; }
+#viewer.relative-mode #touchCursor { display: none !important; }
+#viewer.relative-mode #stage { cursor: none; }
+.fmbFps.active, .fmbPad.active {
+  background: rgba(59, 130, 246, 0.48);
+  border-color: rgba(96, 165, 250, 0.85);
+  box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.4), 0 0 14px rgba(59, 130, 246, 0.45);
+}
+
+/* On-screen virtual gamepad */
+.vpadOverlay {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: min(52%, 340px);
+  min-height: 250px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: end;
+  padding: 44px max(12px, env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  box-sizing: border-box;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: rgba(244, 244, 245, 0.94);
+}
+.vpadOverlay[hidden] { display: none; }
+.vpadOverlay button, .vpadStick { pointer-events: auto; }
+.vpadShoulders {
+  position: absolute;
+  top: 6px;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vpadBtn {
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.42);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  touch-action: none;
+  opacity: 0.88;
+}
+.vpadBtn.held {
+  background: rgba(59, 130, 246, 0.55);
+  border-color: rgba(96, 165, 250, 0.9);
+  opacity: 1;
+}
+.vpadShoulder { min-width: 58px; height: 40px; padding: 0 12px; border-radius: 14px; }
+.vpadCluster { display: flex; align-items: flex-end; gap: 10px; }
+.vpadLeft { justify-content: flex-start; }
+.vpadRight { justify-content: flex-end; flex-direction: row-reverse; }
+.vpadDpad, .vpadAbxy {
+  display: grid;
+  grid-template-columns: repeat(3, 44px);
+  grid-template-rows: repeat(3, 44px);
+  gap: 3px;
+}
+.vpadDpadBtn { border-radius: 12px; font-size: 15px; }
+.vpadFace { border-radius: 999px; font-size: 16px; }
+.vpadY { color: #fde68a; }
+.vpadX { color: #93c5fd; }
+.vpadB { color: #fca5a5; }
+.vpadA { color: #86efac; }
+.vpadSpacer { pointer-events: none; }
+.vpadCenter { display: flex; gap: 8px; padding-bottom: 8px; }
+.vpadSmall { min-width: 56px; height: 34px; padding: 0 10px; font-size: 12px; }
+.vpadStick {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(255,255,255,0.07) 0 34%, rgba(18,18,22,0.4) 70%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  touch-action: none;
+  opacity: 0.9;
+}
+.vpadKnob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 999px;
+  background: rgba(48, 48, 58, 0.72);
+  font-size: 12px;
+  font-weight: 700;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+@media (max-width: 560px) {
+  .vpadDpad, .vpadAbxy { grid-template-columns: repeat(3, 38px); grid-template-rows: repeat(3, 38px); }
+  .vpadStick { width: 102px; height: 102px; }
+  .vpadCluster { gap: 6px; }
+  .vpadSmall { min-width: 48px; }
+}

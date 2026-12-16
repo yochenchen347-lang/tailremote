@@ -257,7 +257,16 @@ export function installMobileUI({
     opacity.value = String(Math.min(100, Math.max(30, Number(saved.opacity) || 90)));
     opacity.className = 'fmbOpacity';
     opacity.setAttribute('aria-label', 'Floating mouse bar opacity');
-    body.append(row, dragLockBtn, scrollStrip, modeBtn, opacity);
+    const fpsBtn = el('button', 'FPS', 'fmbBtn fmbFps');
+    const padBtn = el('button', 'Pad', 'fmbBtn fmbPad');
+    fpsBtn.type = padBtn.type = 'button';
+    fpsBtn.setAttribute('aria-label', 'Toggle relative FPS mouse mode');
+    fpsBtn.setAttribute('aria-pressed', 'false');
+    padBtn.setAttribute('aria-label', 'Toggle on-screen gamepad');
+    padBtn.setAttribute('aria-pressed', 'false');
+    const fpsPadRow = el('div', null, 'fmbRow');
+    fpsPadRow.append(fpsBtn, padBtn);
+    body.append(row, dragLockBtn, scrollStrip, modeBtn, fpsPadRow, opacity);
     floatingBar.append(header, body);
     if (saved.collapsed) floatingBar.classList.add('collapsed');
     if (saved.left) floatingBar.style.left = saved.left;
@@ -309,14 +318,20 @@ export function installMobileUI({
     header.addEventListener('pointerup', endBarDrag);
     header.addEventListener('pointercancel', endBarDrag);
 
+    let fpsOn = false;
     let dragLocked = false;
+    let dragLockRel = false;
     const setDragLock = (on) => {
       if (dragLocked === on) return;
       dragLocked = on;
       dragLockBtn.classList.toggle('active', on);
       dragLockBtn.setAttribute('aria-pressed', String(on));
       leftBtn.classList.toggle('held', on);
-      if (on) input.mouseButtonDown(0);
+      if (on) {
+        dragLockRel = fpsOn;
+        if (dragLockRel) input.mouseBtnRelDown(0);
+        else input.mouseButtonDown(0);
+      } else if (dragLockRel) input.mouseBtnRelUp(0);
       else input.mouseButtonUp(0);
     };
     dragLockBtn.addEventListener('pointerdown', stop);
@@ -332,21 +347,25 @@ export function installMobileUI({
 
     const bindButton = (btn, code) => {
       let activeId = null;
+      let activeRel = false;
       const release = (e) => {
         if (activeId == null || (e?.pointerId != null && e.pointerId !== activeId)) return;
         activeId = null;
         if (!(code === 0 && dragLocked)) {
           btn.classList.remove('held');
-          input.mouseButtonUp(code);
+          if (activeRel) input.mouseBtnRelUp(code);
+          else input.mouseButtonUp(code);
         }
       };
       btn.addEventListener('pointerdown', (e) => {
         stop(e);
         if (activeId != null || (code === 0 && dragLocked)) return;
         activeId = e.pointerId;
+        activeRel = fpsOn;
         btn.classList.add('held');
         try { btn.setPointerCapture?.(e.pointerId); } catch {}
-        input.mouseButtonDown(code);
+        if (activeRel) input.mouseBtnRelDown(code);
+        else input.mouseButtonDown(code);
       });
       btn.addEventListener('pointerup', release);
       btn.addEventListener('pointercancel', release);
@@ -398,6 +417,303 @@ export function installMobileUI({
       refreshTouchMode();
     };
     updateFloatingMode();
+
+    // ---- Relative / FPS mode touch layer ----
+    const viewerEl = $('viewer') || document.body;
+    const relLayer = el('div', null, 'relTouchLayer');
+    relLayer.hidden = true;
+    relLayer.setAttribute('aria-hidden', 'true');
+    viewerEl.append(relLayer);
+    let relDrag = null;
+    relLayer.addEventListener('pointerdown', (e) => {
+      stop(e);
+      if (relDrag) return;
+      relDrag = { id: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+      try { relLayer.setPointerCapture?.(e.pointerId); } catch {}
+    });
+    relLayer.addEventListener('pointermove', (e) => {
+      if (!relDrag || e.pointerId !== relDrag.id) return;
+      stop(e);
+      const dx = (e.clientX - relDrag.lastX) * 1.6;
+      const dy = (e.clientY - relDrag.lastY) * 1.6;
+      relDrag.lastX = e.clientX;
+      relDrag.lastY = e.clientY;
+      if (dx || dy) input.mouseRel(dx, dy);
+    });
+    const endRelDrag = (e) => {
+      if (relDrag && e.pointerId === relDrag.id) relDrag = null;
+    };
+    relLayer.addEventListener('pointerup', endRelDrag);
+    relLayer.addEventListener('pointercancel', endRelDrag);
+    relLayer.addEventListener('lostpointercapture', endRelDrag);
+    // Belt and braces: keep raw touches from reaching the stage gesture handlers.
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
+      relLayer.addEventListener(type, (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+
+    const setFps = (on) => {
+      fpsOn = on;
+      input.setRelativeMode(on);
+      fpsBtn.classList.toggle('active', on);
+      fpsBtn.setAttribute('aria-pressed', String(on));
+      relLayer.hidden = !on;
+      // The absolute-coordinate dock would fight relative mode; restore it on exit.
+      if (on) mouseDock.hidden = true;
+      else { relDrag = null; refreshTouchMode(); }
+      viewerEl.classList?.toggle('relative-mode', on);
+    };
+    fpsBtn.addEventListener('pointerdown', stop);
+    fpsBtn.onclick = (e) => { e.stopPropagation(); setFps(!fpsOn); };
+
+    // ---- Virtual gamepad overlay (index 0) + physical gamepad polling ----
+    const GP = {
+      UP: 0x0001, DOWN: 0x0002, LEFT: 0x0004, RIGHT: 0x0008,
+      START: 0x0010, BACK: 0x0020, LS: 0x0040, RS: 0x0080,
+      LB: 0x0100, RB: 0x0200, A: 0x1000, B: 0x2000, X: 0x4000, Y: 0x8000,
+    };
+    const axisI16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+    const vpad = { buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
+    let padOn = false;
+    let padResendTimer = 0;
+    const sendVirtual = (flags = 1) => {
+      input.sendGamepad({
+        index: 0, buttons: vpad.buttons, lt: vpad.lt, rt: vpad.rt,
+        lx: axisI16(vpad.lx), ly: axisI16(-vpad.ly),
+        rx: axisI16(vpad.rx), ry: axisI16(-vpad.ry), flags,
+      });
+    };
+    const padOverlay = el('div', null, 'vpadOverlay');
+    padOverlay.hidden = true;
+    padOverlay.setAttribute('role', 'group');
+    padOverlay.setAttribute('aria-label', 'On-screen gamepad');
+    viewerEl.append(padOverlay);
+
+    const padButton = (label, css, onDown, onUp) => {
+      const b = el('button', label, 'vpadBtn ' + css);
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      let activeId = null;
+      const release = (e) => {
+        if (activeId == null || (e?.pointerId != null && e.pointerId !== activeId)) return;
+        activeId = null;
+        b.classList.remove('held');
+        onUp();
+        if (padOn) sendVirtual();
+      };
+      b.addEventListener('pointerdown', (e) => {
+        stop(e);
+        if (activeId != null) return;
+        activeId = e.pointerId;
+        b.classList.add('held');
+        try { b.setPointerCapture?.(e.pointerId); } catch {}
+        onDown();
+        if (padOn) sendVirtual();
+      });
+      b.addEventListener('pointerup', release);
+      b.addEventListener('pointercancel', release);
+      b.addEventListener('lostpointercapture', release);
+      return b;
+    };
+    const bitButton = (label, css, bit) =>
+      padButton(label, css, () => { vpad.buttons |= bit; }, () => { vpad.buttons &= ~bit; });
+    const trigButton = (label, css, key) =>
+      padButton(label, css, () => { vpad[key] = 255; }, () => { vpad[key] = 0; });
+
+    const stick = (label, xKey, yKey) => {
+      const base = el('div', null, 'vpadStick');
+      base.setAttribute('role', 'slider');
+      base.setAttribute('aria-label', label);
+      const knob = el('span', label, 'vpadKnob');
+      base.append(knob);
+      let activeId = null;
+      const update = (e) => {
+        const r = base.getBoundingClientRect();
+        const radius = Math.max(1, r.width / 2 - 6);
+        let x = (e.clientX - (r.left + r.width / 2)) / radius;
+        let y = (e.clientY - (r.top + r.height / 2)) / radius;
+        const mag = Math.hypot(x, y);
+        if (mag > 1) { x /= mag; y /= mag; }
+        vpad[xKey] = x;
+        vpad[yKey] = y;
+        knob.style.transform = `translate(calc(-50% + ${(x * radius).toFixed(1)}px), calc(-50% + ${(y * radius).toFixed(1)}px))`;
+        if (padOn) sendVirtual();
+      };
+      const release = (e) => {
+        if (activeId == null || (e?.pointerId != null && e.pointerId !== activeId)) return;
+        activeId = null;
+        vpad[xKey] = 0;
+        vpad[yKey] = 0;
+        knob.style.transform = 'translate(-50%, -50%)';
+        if (padOn) sendVirtual();
+      };
+      base.addEventListener('pointerdown', (e) => {
+        stop(e);
+        if (activeId != null) return;
+        activeId = e.pointerId;
+        try { base.setPointerCapture?.(e.pointerId); } catch {}
+        update(e);
+      });
+      base.addEventListener('pointermove', (e) => {
+        if (activeId == null || e.pointerId !== activeId) return;
+        stop(e);
+        update(e);
+      });
+      base.addEventListener('pointerup', release);
+      base.addEventListener('pointercancel', release);
+      base.addEventListener('lostpointercapture', release);
+      return base;
+    };
+
+    const shoulders = el('div', null, 'vpadShoulders');
+    shoulders.append(
+      bitButton('LB', 'vpadShoulder', GP.LB),
+      trigButton('LT', 'vpadShoulder', 'lt'),
+      trigButton('RT', 'vpadShoulder', 'rt'),
+      bitButton('RB', 'vpadShoulder', GP.RB),
+    );
+    const leftCluster = el('div', null, 'vpadCluster vpadLeft');
+    const dpad = el('div', null, 'vpadDpad');
+    dpad.append(
+      el('span', null, 'vpadSpacer'),
+      bitButton('▲', 'vpadDpadBtn', GP.UP),
+      el('span', null, 'vpadSpacer'),
+      bitButton('◀', 'vpadDpadBtn', GP.LEFT),
+      el('span', null, 'vpadSpacer'),
+      bitButton('▶', 'vpadDpadBtn', GP.RIGHT),
+      el('span', null, 'vpadSpacer'),
+      bitButton('▼', 'vpadDpadBtn', GP.DOWN),
+      el('span', null, 'vpadSpacer'),
+    );
+    leftCluster.append(dpad, stick('LS', 'lx', 'ly'));
+    const centerCluster = el('div', null, 'vpadCenter');
+    centerCluster.append(
+      bitButton('Back', 'vpadSmall', GP.BACK),
+      bitButton('Start', 'vpadSmall', GP.START),
+    );
+    const rightCluster = el('div', null, 'vpadCluster vpadRight');
+    const abxy = el('div', null, 'vpadAbxy');
+    abxy.append(
+      el('span', null, 'vpadSpacer'),
+      bitButton('Y', 'vpadFace vpadY', GP.Y),
+      el('span', null, 'vpadSpacer'),
+      bitButton('X', 'vpadFace vpadX', GP.X),
+      el('span', null, 'vpadSpacer'),
+      bitButton('B', 'vpadFace vpadB', GP.B),
+      el('span', null, 'vpadSpacer'),
+      bitButton('A', 'vpadFace vpadA', GP.A),
+      el('span', null, 'vpadSpacer'),
+    );
+    rightCluster.append(abxy, stick('RS', 'rx', 'ry'));
+    padOverlay.append(shoulders, leftCluster, centerCluster, rightCluster);
+
+    const setPad = (on) => {
+      if (padOn === on) return;
+      padOn = on;
+      padBtn.classList.toggle('active', on);
+      padBtn.setAttribute('aria-pressed', String(on));
+      padOverlay.hidden = !on;
+      if (on) {
+        sendVirtual(1);
+        // Re-send periodically so a dropped low-latency packet cannot stick a button.
+        padResendTimer = setInterval(() => { if (!document.hidden && document.hasFocus?.() !== false) sendVirtual(1); }, 250);
+      } else {
+        clearInterval(padResendTimer);
+        padResendTimer = 0;
+        vpad.buttons = 0; vpad.lt = 0; vpad.rt = 0;
+        vpad.lx = 0; vpad.ly = 0; vpad.rx = 0; vpad.ry = 0;
+        sendVirtual(0);
+      }
+    };
+    padBtn.addEventListener('pointerdown', stop);
+    padBtn.onclick = (e) => { e.stopPropagation(); setPad(!padOn); };
+
+    // Physical gamepad: index 0 normally, index 1 while the virtual pad owns index 0.
+    const physMap = [
+      [0, GP.A], [1, GP.B], [2, GP.X], [3, GP.Y], [4, GP.LB], [5, GP.RB],
+      [8, GP.BACK], [9, GP.START], [10, GP.LS], [11, GP.RS],
+      [12, GP.UP], [13, GP.DOWN], [14, GP.LEFT], [15, GP.RIGHT],
+    ];
+    let physRaf = 0;
+    let physKey = null; // id + browser index of the pad we are streaming
+    let physIndex = 0; // XInput index currently in use on the host
+    let physLastSentKey = '';
+    let physLastSentAt = 0;
+    const physDisconnect = () => {
+      if (physKey == null) return;
+      physKey = null;
+      physLastSentKey = '';
+      input.sendGamepad({ index: physIndex, buttons: 0, lt: 0, rt: 0, lx: 0, ly: 0, rx: 0, ry: 0, flags: 0 });
+    };
+    const deadAxis = (v) => {
+      const n = Number(v) || 0;
+      return Math.abs(n) < 0.03 ? 0 : Math.max(-1, Math.min(1, n));
+    };
+    const pollGamepad = () => {
+      physRaf = 0;
+      let pad = null;
+      try {
+        const pads = navigator.getGamepads?.() || [];
+        pad = [...pads].find((g) => g && g.connected) || null;
+      } catch {}
+      if (!pad) {
+        physDisconnect();
+        return; // stop polling until gamepadconnected fires again
+      }
+      const key = pad.id + '#' + pad.index;
+      const wantIndex = padOn ? 1 : 0;
+      if (physKey != null && (physKey !== key || physIndex !== wantIndex)) physDisconnect();
+      physKey = key;
+      physIndex = wantIndex;
+      let buttons = 0;
+      for (const [i, bit] of physMap) if (pad.buttons?.[i]?.pressed) buttons |= bit;
+      const trig = (i) => {
+        const b = pad.buttons?.[i];
+        const v = Math.round(Math.max(0, Math.min(1, b?.value || 0)) * 255);
+        return v || (b?.pressed ? 255 : 0);
+      };
+      const state = {
+        index: physIndex, buttons, lt: trig(6), rt: trig(7),
+        lx: axisI16(deadAxis(pad.axes?.[0])),
+        ly: axisI16(-deadAxis(pad.axes?.[1])),
+        rx: axisI16(deadAxis(pad.axes?.[2])),
+        ry: axisI16(-deadAxis(pad.axes?.[3])),
+        flags: 1,
+      };
+      const sentKey = [state.buttons, state.lt, state.rt, state.lx, state.ly, state.rx, state.ry].join(',');
+      const now = performance.now();
+      if (sentKey !== physLastSentKey || now - physLastSentAt >= 250) {
+        physLastSentKey = sentKey;
+        physLastSentAt = now;
+        input.sendGamepad(state);
+      }
+      physRaf = requestAnimationFrame(pollGamepad);
+    };
+    const ensureGamepadPolling = () => {
+      if (physRaf || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
+      if (typeof requestAnimationFrame !== 'function') return;
+      physRaf = requestAnimationFrame(pollGamepad);
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('gamepadconnected', ensureGamepadPolling);
+      window.addEventListener('gamepaddisconnected', () => {
+        // Poll once more: it sends flags=0 if our pad vanished, or keeps streaming another.
+        ensureGamepadPolling();
+        if (!physRaf) pollGamepad();
+      });
+      window.addEventListener('blur', () => {
+        physDisconnect();
+        if (padOn) sendVirtual(0);
+      });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        physDisconnect();
+        if (padOn) sendVirtual(0);
+      } else {
+        if (padOn) sendVirtual(1);
+        ensureGamepadPolling();
+      }
+    });
+    ensureGamepadPolling();
   }
 
   function syncKeyBarPosition() {

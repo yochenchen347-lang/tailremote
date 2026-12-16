@@ -149,6 +149,43 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const pendingModReleases = new Map();
   const { latched } = state;
   let onModifiersChange = null;
+  let relativeMode = false;
+  let relButtons = 0;
+  function mouseRel(dx, dy) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
+    send({ type: 'mouseRel', dx, dy, modifiers: modifiers() });
+  }
+  function mouseBtnRelDown(button) {
+    const bit = buttonBits[button];
+    if (!bit || (relButtons & bit)) return;
+    relButtons |= bit;
+    send({ type: 'mouseBtnRel', action: 'down', button });
+  }
+  function mouseBtnRelUp(button) {
+    const bit = buttonBits[button];
+    if (!bit || !(relButtons & bit)) return;
+    relButtons &= ~bit;
+    send({ type: 'mouseBtnRel', action: 'up', button });
+  }
+  function releaseRelButtons() {
+    for (let button = 0; button < buttonBits.length; button++)
+      if (relButtons & buttonBits[button]) mouseBtnRelUp(button);
+  }
+  function setRelativeMode(on) {
+    on = Boolean(on);
+    if (relativeMode === on) return;
+    relativeMode = on;
+    if (on) {
+      if (!touchViewer) {
+        try {
+          const result = stage.requestPointerLock?.();
+          result?.catch?.(() => {});
+        } catch {}
+      }
+    } else if (typeof document !== 'undefined' && document.pointerLockElement) {
+      try { document.exitPointerLock?.(); } catch {}
+    }
+  }
   function wireModMask() {
     let mask = 0;
     for (const code of wireHeld) mask |= modifierBits[code] || 0;
@@ -288,6 +325,20 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   // Mouse events supply the OS multi-click count. Keep a drag active across the video edges.
   stage.addEventListener('mousedown', (event) => {
     if (event.button === 3 || event.button === 4) event.preventDefault();
+    if (relativeMode) {
+      if (!buttonBits[event.button]) return;
+      event.preventDefault();
+      stage.focus({ preventScroll: true });
+      if (!touchViewer && typeof document !== 'undefined' && !document.pointerLockElement) {
+        // Re-acquire pointer lock after Esc without leaving relative mode.
+        try {
+          const result = stage.requestPointerLock?.();
+          result?.catch?.(() => {});
+        } catch {}
+      }
+      mouseBtnRelDown(event.button);
+      return;
+    }
     const p = pointAt(event.clientX, event.clientY);
     if (!p || !buttonBits[event.button]) return;
     event.preventDefault();
@@ -296,6 +347,12 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     pointer('down', event.button, modifiers(event), event.detail);
   });
   window.addEventListener('mousemove', (event) => {
+    if (relativeMode) {
+      // Esc exits pointer lock but keeps relative mode; movement simply stops.
+      if (typeof document !== 'undefined' && document.pointerLockElement)
+        mouseRel(event.movementX || 0, event.movementY || 0);
+      return;
+    }
     updateHudAvoidance(event.clientX, event.clientY);
     if (!state.buttons && !stage.contains(event.target)) return;
     const p = pointAt(event.clientX, event.clientY, Boolean(state.buttons));
@@ -306,6 +363,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   document.addEventListener('mouseleave', () => clearHudAvoidance());
   window.addEventListener('mouseup', (event) => {
     const bit = buttonBits[event.button];
+    if (bit && (relButtons & bit)) {
+      event.preventDefault();
+      mouseBtnRelUp(event.button);
+      return;
+    }
     if (!bit || !(state.buttons & bit)) {
       if ((event.button === 3 || event.button === 4) && (event.target === stage || stage.contains(event.target))) {
         event.preventDefault();
@@ -489,6 +551,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     latched.clear();
     pendingModReleases.clear();
     if (hadLatched) onModifiersChange?.();
+    releaseRelButtons();
     const buttonsToRelease = wireButtons | state.buttons;
     for (let button = 0; button < buttonBits.length; button++)
       if (buttonsToRelease & buttonBits[button]) pointer('up', button);
@@ -517,6 +580,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (hadLatched) onModifiersChange?.();
     state.buttons = 0;
     wireButtons = 0;
+    relButtons = 0;
     cancelGesture();
   }
   setReliableChannelCloseHandler(resetOnChannelClose);
@@ -594,5 +658,13 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (!zoom.frame) return;
       send({ type: 'wheel', ...state.pos, dx, dy, modifiers: modifiers() });
     },
+    mouseRel,
+    mouseBtnRelDown,
+    mouseBtnRelUp,
+    sendGamepad(state) {
+      send({ type: 'gamepad', ...state });
+    },
+    setRelativeMode,
+    isRelativeMode: () => relativeMode,
   };
 }
