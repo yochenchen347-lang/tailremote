@@ -1981,3 +1981,69 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden])) #transferStack {
     transition-delay: 0s !important;
   }
 }
+
+/* OSLink-style floating mouse bar */
+.floatingMouseBar {
+  position: absolute;
+  z-index: 3;
+  top: 18%;
+  right: max(10px, env(safe-area-inset-right));
+  width: 84px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 18px;
+  background: rgba(18, 18, 22, 0.52);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: rgba(244, 244, 245, 0.94);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.floatingMouseBar[hidden] { display: none; }
+.fmbHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 2px 4px;
+  cursor: grab;
+  touch-action: none;
+}
+.fmbGrip { font-size: 17px; line-height: 1; opacity: 0.75; pointer-events: none; }
+.fmbCollapse {
+  width: 30px; height: 26px; padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08); color: inherit; font-size: 16px; line-height: 1;
+}
+.floatingMouseBar.collapsed .fmbBody { display: none; }
+.fmbBody { display: grid; gap: 6px; }
+.fmbRow { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.fmbBtn {
+  min-height: 42px; padding: 4px 2px;
+  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08); color: inherit;
+  font-size: 13px; font-weight: 600; touch-action: none;
+}
+.fmbBtn.held, .fmbBtn.active, .fmbBtn[aria-pressed='true'].fmbDragLock {
+  background: rgba(59, 130, 246, 0.48);
+  border-color: rgba(96, 165, 250, 0.85);
+  box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.4), 0 0 14px rgba(59, 130, 246, 0.45);
+}
+.fmbScroll {
+  position: relative; height: 118px; overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 14px;
+  background: linear-gradient(180deg, rgba(12,12,16,0.42), rgba(64,64,76,0.5) 50%, rgba(12,12,16,0.42));
+  touch-action: none; cursor: ns-resize;
+}
+.fmbScroll.scrolling { border-color: rgba(96, 165, 250, 0.85); }
+.fmbScrollRidges {
+  position: absolute; inset: 6px 10px; border-radius: 999px; pointer-events: none;
+  background-image: repeating-linear-gradient(to bottom, rgba(255,255,255,0.38) 0 1.5px, transparent 1.5px 7px);
+  background-position: 0 var(--fmb-scroll-offset, 0px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20%, #000 80%, transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 20%, #000 80%, transparent);
+}
+.fmbMode { min-height: 36px; font-size: 12px; }
+.fmbOpacity { width: 100%; height: 28px; margin: 0; accent-color: #60a5fa; touch-action: pan-x; }

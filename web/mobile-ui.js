@@ -23,9 +23,12 @@ export function installMobileUI({
   const mouseButton = $('mouseButton');
   const keyBar = $('keyBar');
   const softKeyboard = $('softKeyboard');
+  let floatingBar = null;
+  let updateFloatingMode = null;
 
   function refreshTouchMode() {
     if (!touchViewer) {
+      if (floatingBar) floatingBar.hidden = true;
       mouseDock.hidden = true;
       if (dockKeyboard) dockKeyboard.hidden = true;
       return;
@@ -35,6 +38,8 @@ export function installMobileUI({
     const mouseOn = prefs.touch !== 'direct';
     const kbOpen = !keyBar.hidden;
     mouseDock.hidden = !mouseOn || kbOpen;
+    if (floatingBar) floatingBar.hidden = kbOpen;
+    updateFloatingMode?.();
     if (dockKeyboard) dockKeyboard.hidden = !mouseOn || kbOpen;
     mouseButton.setAttribute('aria-pressed', String(mouseOn));
     if (mouseOn) input.showCursor();
@@ -195,6 +200,204 @@ export function installMobileUI({
     mouseWheel.addEventListener('pointerup', (e) => endWheel(e, true));
     mouseWheel.addEventListener('pointercancel', (e) => endWheel(e, false));
     mouseWheel.addEventListener('lostpointercapture', (e) => endWheel(e, false));
+  }
+
+
+  // OSLink-style floating mouse bar: draggable, collapsible, adjustable opacity.
+  if (touchViewer && typeof document.createElement === 'function' && document.body) {
+    const storeKey = 'tailremote.floatingMouse';
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(storeKey) || '{}'); } catch {}
+    const persist = () => {
+      try {
+        localStorage.setItem(storeKey, JSON.stringify({
+          left: floatingBar.style.left, top: floatingBar.style.top,
+          opacity: Number(opacity.value), collapsed: floatingBar.classList.contains('collapsed'),
+        }));
+      } catch {}
+    };
+    floatingBar = el('div', null, 'floatingMouseBar touch-only');
+    floatingBar.setAttribute('role', 'group');
+    floatingBar.setAttribute('aria-label', 'Floating mouse controls');
+    const header = el('div', null, 'fmbHeader');
+    const grip = el('span', '⠿', 'fmbGrip');
+    grip.setAttribute('aria-hidden', 'true');
+    const collapseBtn = el('button', saved.collapsed ? '+' : '−', 'fmbCollapse');
+    collapseBtn.type = 'button';
+    collapseBtn.setAttribute('aria-label', 'Collapse or expand floating mouse bar');
+    collapseBtn.setAttribute('aria-expanded', String(!saved.collapsed));
+    header.append(grip, collapseBtn);
+    const body = el('div', null, 'fmbBody');
+    const row = el('div', null, 'fmbRow');
+    const leftBtn = el('button', 'L', 'fmbBtn fmbLeft');
+    const rightBtn = el('button', 'R', 'fmbBtn fmbRight');
+    leftBtn.type = rightBtn.type = 'button';
+    leftBtn.setAttribute('aria-label', 'Left click, hold to keep pressed');
+    rightBtn.setAttribute('aria-label', 'Right click');
+    row.append(leftBtn, rightBtn);
+    const dragLockBtn = el('button', 'Drag', 'fmbBtn fmbDragLock');
+    dragLockBtn.type = 'button';
+    dragLockBtn.setAttribute('aria-label', 'Drag lock: keep left button held');
+    dragLockBtn.setAttribute('aria-pressed', 'false');
+    const scrollStrip = el('div', null, 'fmbScroll');
+    scrollStrip.setAttribute('role', 'slider');
+    scrollStrip.setAttribute('aria-label', 'Scroll strip');
+    scrollStrip.setAttribute('aria-orientation', 'vertical');
+    const scrollRidges = el('span', null, 'fmbScrollRidges');
+    scrollRidges.setAttribute('aria-hidden', 'true');
+    scrollStrip.append(scrollRidges);
+    const modeBtn = el('button', '', 'fmbBtn fmbMode');
+    modeBtn.type = 'button';
+    modeBtn.setAttribute('aria-label', 'Toggle trackpad or direct touch mode');
+    const opacity = document.createElement('input');
+    opacity.type = 'range';
+    opacity.min = '30';
+    opacity.max = '100';
+    opacity.step = '5';
+    opacity.value = String(Math.min(100, Math.max(30, Number(saved.opacity) || 90)));
+    opacity.className = 'fmbOpacity';
+    opacity.setAttribute('aria-label', 'Floating mouse bar opacity');
+    body.append(row, dragLockBtn, scrollStrip, modeBtn, opacity);
+    floatingBar.append(header, body);
+    if (saved.collapsed) floatingBar.classList.add('collapsed');
+    if (saved.left) floatingBar.style.left = saved.left;
+    if (saved.top) floatingBar.style.top = saved.top;
+    floatingBar.style.opacity = String(Number(opacity.value) / 100);
+    ($('viewer') || document.body).append(floatingBar);
+
+    const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+    collapseBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    collapseBtn.onclick = (e) => {
+      e.stopPropagation();
+      const collapsed = floatingBar.classList.toggle('collapsed');
+      collapseBtn.textContent = collapsed ? '+' : '−';
+      collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+      persist();
+    };
+    opacity.addEventListener('input', () => {
+      floatingBar.style.opacity = String(Number(opacity.value) / 100);
+      persist();
+    });
+    opacity.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    // Drag the whole bar by its header, clamped to the viewport.
+    let barDrag = null;
+    header.addEventListener('pointerdown', (e) => {
+      if (e.target === collapseBtn) return;
+      stop(e);
+      const r = floatingBar.getBoundingClientRect();
+      barDrag = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top };
+      try { header.setPointerCapture?.(e.pointerId); } catch {}
+    });
+    header.addEventListener('pointermove', (e) => {
+      if (!barDrag || e.pointerId !== barDrag.id) return;
+      stop(e);
+      const parent = floatingBar.offsetParent?.getBoundingClientRect() || { left: 0, top: 0, width: innerWidth, height: innerHeight };
+      const maxLeft = Math.max(0, parent.width - floatingBar.offsetWidth);
+      const maxTop = Math.max(0, parent.height - floatingBar.offsetHeight);
+      const left = Math.min(maxLeft, Math.max(0, e.clientX - parent.left - barDrag.dx));
+      const top = Math.min(maxTop, Math.max(0, e.clientY - parent.top - barDrag.dy));
+      floatingBar.style.left = left + 'px';
+      floatingBar.style.top = top + 'px';
+      floatingBar.style.right = 'auto';
+    });
+    const endBarDrag = (e) => {
+      if (!barDrag || e.pointerId !== barDrag.id) return;
+      barDrag = null;
+      persist();
+    };
+    header.addEventListener('pointerup', endBarDrag);
+    header.addEventListener('pointercancel', endBarDrag);
+
+    let dragLocked = false;
+    const setDragLock = (on) => {
+      if (dragLocked === on) return;
+      dragLocked = on;
+      dragLockBtn.classList.toggle('active', on);
+      dragLockBtn.setAttribute('aria-pressed', String(on));
+      leftBtn.classList.toggle('held', on);
+      if (on) input.mouseButtonDown(0);
+      else input.mouseButtonUp(0);
+    };
+    dragLockBtn.addEventListener('pointerdown', stop);
+    dragLockBtn.onclick = (e) => { e.stopPropagation(); setDragLock(!dragLocked); };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && dragLocked) {
+        dragLocked = false;
+        dragLockBtn.classList.remove('active');
+        dragLockBtn.setAttribute('aria-pressed', 'false');
+        leftBtn.classList.remove('held');
+      }
+    });
+
+    const bindButton = (btn, code) => {
+      let activeId = null;
+      const release = (e) => {
+        if (activeId == null || (e?.pointerId != null && e.pointerId !== activeId)) return;
+        activeId = null;
+        if (!(code === 0 && dragLocked)) {
+          btn.classList.remove('held');
+          input.mouseButtonUp(code);
+        }
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        stop(e);
+        if (activeId != null || (code === 0 && dragLocked)) return;
+        activeId = e.pointerId;
+        btn.classList.add('held');
+        try { btn.setPointerCapture?.(e.pointerId); } catch {}
+        input.mouseButtonDown(code);
+      });
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
+    };
+    bindButton(leftBtn, 0);
+    bindButton(rightBtn, 2);
+
+    let scrollDrag = null;
+    let scrollOffset = 0;
+    scrollStrip.addEventListener('pointerdown', (e) => {
+      stop(e);
+      scrollDrag = { id: e.pointerId, lastY: e.clientY };
+      scrollStrip.classList.add('scrolling');
+      try { scrollStrip.setPointerCapture?.(e.pointerId); } catch {}
+    });
+    scrollStrip.addEventListener('pointermove', (e) => {
+      if (!scrollDrag || e.pointerId !== scrollDrag.id) return;
+      stop(e);
+      const dy = e.clientY - scrollDrag.lastY;
+      scrollDrag.lastY = e.clientY;
+      if (dy) {
+        scrollOffset = (scrollOffset + dy) % 600;
+        scrollStrip.style.setProperty('--fmb-scroll-offset', scrollOffset.toFixed(1) + 'px');
+        input.scroll(0, dy * 2.2);
+      }
+    });
+    const endScroll = (e) => {
+      if (!scrollDrag || e.pointerId !== scrollDrag.id) return;
+      scrollDrag = null;
+      scrollStrip.classList.remove('scrolling');
+    };
+    scrollStrip.addEventListener('pointerup', endScroll);
+    scrollStrip.addEventListener('pointercancel', endScroll);
+    scrollStrip.addEventListener('lostpointercapture', endScroll);
+
+    updateFloatingMode = () => {
+      const prefs = getPrefs();
+      modeBtn.textContent = prefs?.touch === 'direct' ? 'Direct' : 'Trackpad';
+      modeBtn.setAttribute('aria-pressed', String(prefs?.touch !== 'direct'));
+    };
+    modeBtn.addEventListener('pointerdown', stop);
+    modeBtn.onclick = (e) => {
+      e.stopPropagation();
+      const prefs = getPrefs();
+      if (!prefs) return;
+      prefs.touch = prefs.touch === 'direct' ? 'trackpad' : 'direct';
+      save();
+      refreshTouchMode();
+    };
+    updateFloatingMode();
   }
 
   function syncKeyBarPosition() {
